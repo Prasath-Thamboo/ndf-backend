@@ -17,9 +17,19 @@ export async function authenticate(req, res, next) {
 
   try {
     // un compte désactivé (ou supprimé) perd l'accès immédiatement
-    const dbUser = await User.findById(decoded.id).select("isActive role accountType companyId");
+    const dbUser = await User.findById(decoded.id).select(
+      "isActive role accountType companyId passwordChangedAt"
+    );
     if (!dbUser || dbUser.isActive === false) {
       return res.status(401).json({ message: "Compte désactivé" });
+    }
+
+    // mot de passe changé ou réinitialisé : les sessions ouvertes avant sont fermées
+    if (
+      dbUser.passwordChangedAt &&
+      decoded.iat < Math.floor(dbUser.passwordChangedAt.getTime() / 1000)
+    ) {
+      return res.status(401).json({ message: "Session expirée, reconnectez-vous" });
     }
 
     // rôle lu en base : un changement de rôle (ex. par un admin) prend effet

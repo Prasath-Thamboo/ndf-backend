@@ -4,6 +4,8 @@ import Company from "../models/company.model.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import { logAudit } from "../services/audit.service.js";
+import { accountDeletionBlocker, deleteAccount } from "../services/account.service.js";
+import { trySendVerificationEmail } from "./emailVerification.controller.js";
 
 function generateInviteCode(length = 6) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // sans I/O/1/0
@@ -44,6 +46,12 @@ export async function registerUser(req, res) {
       return res.status(400).json({ message: "Nom, email et mot de passe requis" });
     }
 
+    if (String(password).length < 8) {
+      return res
+        .status(400)
+        .json({ message: "Le mot de passe doit contenir au moins 8 caractères" });
+    }
+
     const normalizedEmail = String(email).toLowerCase().trim();
 
     const exists = await User.findOne({ email: normalizedEmail });
@@ -61,8 +69,10 @@ export async function registerUser(req, res) {
         companyId: null,
         role: "manager",
         isActive: true,
+        emailVerified: false,
       });
 
+      await trySendVerificationEmail(user);
       const token = signToken(user);
 
       return res.status(201).json({
@@ -75,6 +85,7 @@ export async function registerUser(req, res) {
           role: user.role,
           accountType: user.accountType,
           companyId: user.companyId,
+          emailVerified: user.emailVerified,
         },
       });
     }
@@ -84,7 +95,7 @@ export async function registerUser(req, res) {
       return res.status(400).json({ message: "accountType invalide" });
     }
 
-    // Cas A: création entreprise (manager)
+    // Cas A: création entreprise (le créateur en est le patron)
     if (companyName && String(companyName).trim()) {
       const code = await createUniqueInviteCode();
 
@@ -94,8 +105,9 @@ export async function registerUser(req, res) {
         passwordHash,
         accountType: "company",
         companyId: null,
-        role: "manager",
+        role: "owner",
         isActive: true,
+        emailVerified: false,
       });
 
       const company = await Company.create({
@@ -108,6 +120,7 @@ export async function registerUser(req, res) {
       user.companyId = company._id;
       await user.save();
 
+      await trySendVerificationEmail(user);
       const token = signToken(user);
 
       return res.status(201).json({
@@ -120,6 +133,7 @@ export async function registerUser(req, res) {
           role: user.role,
           accountType: user.accountType,
           companyId: user.companyId,
+          emailVerified: user.emailVerified,
         },
         company: { id: company._id, name: company.name, inviteCode: company.inviteCode },
       });
@@ -148,8 +162,10 @@ export async function registerUser(req, res) {
       companyId: company._id,
       role: "employee",
       isActive: true,
+      emailVerified: false,
     });
 
+    await trySendVerificationEmail(user);
     const token = signToken(user);
 
     return res.status(201).json({
@@ -162,6 +178,7 @@ export async function registerUser(req, res) {
         role: user.role,
         accountType: user.accountType,
         companyId: user.companyId,
+        emailVerified: user.emailVerified,
       },
       company: { id: company._id, name: company.name },
     });
@@ -196,6 +213,7 @@ export async function loginUser(req, res) {
         role: user.role,
         accountType: user.accountType,
         companyId: user.companyId,
+        emailVerified: user.emailVerified,
       },
     });
   } catch (e) {
@@ -227,9 +245,17 @@ export const updateMe = async (req, res) => {
     if (!user) return res.status(404).json({ message: "Utilisateur introuvable" });
 
     if (hasName) user.name = name.trim();
-    if (hasEmail) user.email = email.trim().toLowerCase();
+    const newEmail = hasEmail ? email.trim().toLowerCase() : user.email;
+    const emailChanged = newEmail !== user.email;
+    if (emailChanged) {
+      user.email = newEmail;
+      user.emailVerified = false;
+    }
 
     await user.save();
+
+    // nouvelle adresse : nouveau lien de confirmation
+    if (emailChanged) await trySendVerificationEmail(user);
 
     // ✅ on renvoie exactement la forme attendue par le front (comme /me)
     return res.json({
@@ -239,6 +265,7 @@ export const updateMe = async (req, res) => {
       role: user.role,
       accountType: user.accountType,
       companyId: user.companyId || null,
+      emailVerified: user.emailVerified,
     });
   } catch (err) {
     console.error("updateMe error:", err);
@@ -282,6 +309,7 @@ export async function changePassword(req, res) {
 
     const hash = await bcrypt.hash(newPassword, 12);
     user.passwordHash = hash;
+    user.passwordChangedAt = new Date();
     await user.save();
 
     // 🧾 audit
@@ -304,5 +332,58 @@ export async function changePassword(req, res) {
     return res.status(500).json({
       message: "Erreur lors du changement de mot de passe",
     });
+  }
+}
+/**
+ * DELETE /api/auth/me
+ * Suppression de son propre compte (droit à l'effacement, RGPD) :
+ * le compte, ses notes, leurs justificatifs et l'entreprise si elle n'a plus de membre.
+ * Le mot de passe est redemandé pour éviter une suppression depuis une session oubliée.
+ */
+export async function deleteMe(req, res) {
+  try {
+    const { password } = req.body || {};
+    if (!password) {
+      return res.status(400).json({ message: "Mot de passe requis pour confirmer la suppression" });
+    }
+
+    const user = await User.findById(req.user.id);
+    if (!user) return res.status(404).json({ message: "Utilisateur introuvable" });
+
+    const ok = await bcrypt.compare(String(password), user.passwordHash);
+    if (!ok) return res.status(403).json({ message: "Mot de passe incorrect" });
+
+    if (user.role === "admin") {
+      return res.status(400).json({
+        message: "Un compte administrateur ne peut pas être supprimé depuis cette page",
+      });
+    }
+
+    if ((await accountDeletionBlocker(user)) === "OWNER_TRANSFER_REQUIRED") {
+      return res.status(400).json({
+        message:
+          "Vous êtes le patron de votre entreprise et elle a encore des membres : transmettez d'abord le rôle de patron depuis l'espace manager, onglet Équipe",
+        code: "OWNER_TRANSFER_REQUIRED",
+      });
+    }
+
+    const companyId = user.companyId || null;
+    const { expensesDeleted, companyDeleted } = await deleteAccount(user);
+
+    // trace minimale, sans donnée personnelle (ni nom ni email)
+    await logAudit({
+      req,
+      actorId: user._id,
+      companyId,
+      action: "user.self.deleted",
+      targetType: "user",
+      targetId: user._id,
+      metadata: { expensesDeleted, companyDeleted },
+    });
+
+    return res.json({ ok: true, expensesDeleted, companyDeleted });
+  } catch (err) {
+    console.error("deleteMe error:", err);
+    return res.status(500).json({ message: "Erreur lors de la suppression du compte" });
   }
 }

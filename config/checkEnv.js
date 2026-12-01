@@ -38,7 +38,7 @@ export function checkEnv() {
   }
 
   if (!process.env.SMTP_HOST) {
-    warnings.push("SMTP_HOST n'est pas configuré : l'envoi des notes par email sera indisponible.");
+    warnings.push("SMTP_HOST n'est pas configuré : l'envoi des notes par email et le mot de passe oublié seront indisponibles.");
   }
 
   for (const w of warnings) console.warn(`⚠️  ${w}`);

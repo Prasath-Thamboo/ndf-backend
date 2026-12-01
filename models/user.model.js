@@ -32,12 +32,27 @@ const userSchema = new mongoose.Schema(
 
     role: {
       type: String,
-      enum: ["employee", "manager", "admin"],
+      enum: ["employee", "manager", "owner", "admin"],
       default: "manager",
       index: true,
     },
 
     isActive: { type: Boolean, default: true },
+
+    // Réinitialisation du mot de passe : seul le hash SHA-256 du jeton est stocké
+    passwordResetTokenHash: { type: String, default: null, select: false },
+    passwordResetExpires: { type: Date, default: null, select: false },
+
+    // Confirmation de l'email. Défaut true : les comptes créés avant cette
+    // fonctionnalité (champ absent) sont considérés comme confirmés ;
+    // l'inscription pose explicitement false.
+    emailVerified: { type: Boolean, default: true },
+    emailVerificationTokenHash: { type: String, default: null, select: false },
+    emailVerificationExpires: { type: Date, default: null, select: false },
+    emailVerificationSentAt: { type: Date, default: null, select: false },
+
+    // Les tokens de session émis avant cette date sont refusés
+    passwordChangedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

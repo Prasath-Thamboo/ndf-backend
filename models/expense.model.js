@@ -44,7 +44,7 @@ const expenseSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ["pending", "approved", "rejected"],
+      enum: ["pending", "approved", "rejected", "reimbursed"],
       default: "pending",
       index: true,
     },
@@ -53,6 +53,10 @@ const expenseSchema = new mongoose.Schema(
     validatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     validatedAt: { type: Date, default: null },
     rejectionReason: { type: String, default: "" },
+
+    // Remboursement (note approuvée → remboursée)
+    reimbursedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    reimbursedAt: { type: Date, default: null },
   },
   { timestamps: true }
 );

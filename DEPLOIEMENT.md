@@ -57,7 +57,8 @@ S3_SECRET_ACCESS_KEY=...
 | `CORS_ORIGIN` | URL Vercel de l'étape 4 (mettre une valeur provisoire, puis corriger) |
 | `ANTHROPIC_API_KEY` | clé de https://console.anthropic.com |
 | `STORAGE_DRIVER`, `S3_*` | étape 2 |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | fournisseur d'email (Brevo, Resend, Gmail avec mot de passe d'application…) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | fournisseur d'email (Brevo, Resend, Gmail avec mot de passe d'application…). **Indispensable** : sans SMTP, le « mot de passe oublié » ne peut pas envoyer de lien |
+| `APP_URL` | optionnel : URL du site utilisée dans les liens des emails (par défaut, la première URL de `CORS_ORIGIN`) |
 
 Ne pas définir `PORT` : Render le fournit.
 
@@ -93,11 +94,24 @@ Ouvrir le site, créer un compte, puis tester une note avec justificatif et un s
 - Justificatifs dans un bucket privé, servis uniquement aux personnes autorisées
 - Vérification de la configuration au démarrage
 
-## À prévoir si de vraies personnes utilisent le service (RGPD)
+## RGPD
 
-- Pages « Mentions légales » et « Politique de confidentialité »
-- Possibilité de supprimer son compte et ses données
-- Domaine personnalisé (optionnel) : à configurer dans Vercel (site) et Render (API)
+En place :
+- Pages `/mentions-legales` et `/confidentialite` (liens en bas des pages de connexion et de la barre latérale)
+- Suppression de son compte depuis *Paramètres* (mot de passe + saisie de « SUPPRIMER ») : compte, notes, justificatifs et entreprise devenue vide sont effacés (`DELETE /api/auth/me`)
+
+À faire avant d'ouvrir à de vraies personnes :
+- Remplir les champs `[À COMPLÉTER]` dans `ndf-frontend/src/components/LegalLayout.jsx` (éditeur, adresse, email de contact) et dans `src/pages/PrivacyPolicy.jsx` (prestataire email, durée de conservation du journal)
+
+Optionnel : domaine personnalisé, à configurer dans Vercel (site) et Render (API).
+
+---
+
+## Tests
+
+Depuis `backend/` : `npm test`. Les tests (`test/*.test.js`) démarrent l'API sur une base MongoDB **en mémoire** : ils ne touchent ni à la base locale ni à Atlas. Au premier lancement, MongoDB est téléchargé une fois (~780 Mo, mis en cache ensuite).
+
+Ils couvrent les routes sensibles : connexion et jetons, mot de passe, suppression de compte, cloisonnement des notes entre comptes et entreprises, justificatifs, validation/refus, espace manager et administration.
 
 ---
 

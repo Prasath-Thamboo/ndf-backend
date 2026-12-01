@@ -1,5 +1,6 @@
 // routes/audit.routes.js
 import express from "express";
+import { isLead } from "../utils/roles.js";
 import { authenticate } from "../middlewares/auth.js";
 import AuditLog from "../models/auditLog.model.js";
 import Expense from "../models/expense.model.js";
@@ -38,8 +39,7 @@ router.get("/expenses/:id", authenticate, async (req, res) => {
           return res.status(403).json({ message: "Accès refusé" });
         }
 
-        const isManager = dbUser.role === "manager" || dbUser.role === "admin";
-        if (!isManager && String(expense.user) !== String(req.user.id)) {
+        if (!isLead(dbUser.role) && String(expense.user) !== String(req.user.id)) {
           return res.status(403).json({ message: "Accès refusé" });
         }
       }

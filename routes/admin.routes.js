@@ -1,13 +1,14 @@
 // routes/admin.routes.js
 // Espace super-administrateur : gestion de tous les comptes et entreprises du site.
 import express from "express";
+import { ROLES } from "../utils/roles.js";
 import mongoose from "mongoose";
 import User from "../models/user.model.js";
 import Company from "../models/company.model.js";
 import Expense from "../models/expense.model.js";
 import { authenticate } from "../middlewares/auth.js";
 import { requireAdmin } from "../middlewares/requireAdmin.js";
-import { deleteReceipt } from "../services/storage.service.js";
+import { accountDeletionBlocker, deleteAccount } from "../services/account.service.js";
 import { logAudit } from "../services/audit.service.js";
 
 const router = express.Router();
@@ -31,7 +32,7 @@ router.get("/stats", async (req, res) => {
       ]),
     ]);
 
-    const expenses = { pending: 0, approved: 0, rejected: 0, total: 0, amount: 0 };
+    const expenses = { pending: 0, approved: 0, rejected: 0, reimbursed: 0, total: 0, amount: 0 };
     for (const row of expenseAgg) {
       expenses[row._id || "pending"] += row.count;
       expenses.total += row.count;
@@ -58,7 +59,7 @@ router.get("/users", async (req, res) => {
       const rx = new RegExp(escapeRegex(search.trim()), "i");
       filter.$or = [{ name: rx }, { email: rx }];
     }
-    if (["employee", "manager", "admin"].includes(role)) filter.role = role;
+    if (ROLES.includes(role)) filter.role = role;
     if (["solo", "company"].includes(accountType)) filter.accountType = accountType;
 
     const users = await User.find(filter)
@@ -96,7 +97,8 @@ router.get("/users", async (req, res) => {
 
 /**
  * PATCH /api/admin/users/:id
- * body: { isActive?: boolean, role?: "employee" | "manager" }
+ * body: { isActive?: boolean, role?: "employee" | "manager" | "owner" }
+ * Nommer un patron rétrograde l'ancien patron de l'entreprise en manager.
  * Le rôle ne se change que pour les comptes entreprise.
  * La promotion en admin se fait uniquement via scripts/create-admin.js.
  */
@@ -113,7 +115,7 @@ router.patch("/users/:id", async (req, res) => {
     if (isActive !== undefined && typeof isActive !== "boolean") {
       return res.status(400).json({ message: "isActive doit être un boolean" });
     }
-    if (role !== undefined && !["employee", "manager"].includes(role)) {
+    if (role !== undefined && !["employee", "manager", "owner"].includes(role)) {
       return res.status(400).json({ message: "Rôle invalide" });
     }
     if (isActive === undefined && role === undefined) {
@@ -133,16 +135,20 @@ router.patch("/users/:id", async (req, res) => {
       if (target.accountType !== "company" || !target.companyId) {
         return res.status(400).json({ message: "Le rôle ne se change que pour un compte entreprise" });
       }
-      // une entreprise doit garder au moins un manager
-      if (target.role === "manager" && role === "employee") {
-        const otherManagers = await User.countDocuments({
-          companyId: target.companyId,
-          role: "manager",
-          _id: { $ne: target._id },
+      // une entreprise garde toujours un patron : on en nomme un autre à sa place
+      if (target.role === "owner") {
+        return res.status(400).json({
+          message: "C'est le patron de l'entreprise : nommez d'abord un autre membre patron",
         });
-        if (otherManagers === 0) {
-          return res.status(400).json({ message: "C'est le seul manager de l'entreprise" });
+      }
+      if (role === "owner") {
+        if (target.isActive === false && isActive !== true) {
+          return res.status(400).json({ message: "Réactivez d'abord ce compte" });
         }
+        await User.updateMany(
+          { companyId: target.companyId, role: "owner", _id: { $ne: target._id } },
+          { $set: { role: "manager" } }
+        );
       }
       target.role = role;
     }
@@ -188,34 +194,15 @@ router.delete("/users/:id", async (req, res) => {
       return res.status(400).json({ message: "Un administrateur ne peut pas être supprimé ici" });
     }
 
-    // ne pas laisser une entreprise avec des membres mais sans manager
-    if (target.companyId && target.role === "manager") {
-      const [otherManagers, otherMembers] = await Promise.all([
-        User.countDocuments({ companyId: target.companyId, role: "manager", _id: { $ne: target._id } }),
-        User.countDocuments({ companyId: target.companyId, _id: { $ne: target._id } }),
-      ]);
-      if (otherManagers === 0 && otherMembers > 0) {
-        return res.status(400).json({
-          message: "C'est le seul manager de l'entreprise : nommez d'abord un autre manager",
-        });
-      }
+    // ne pas laisser une entreprise avec des membres mais sans patron
+    if ((await accountDeletionBlocker(target)) === "OWNER_TRANSFER_REQUIRED") {
+      return res.status(400).json({
+        message: "C'est le patron de l'entreprise : désignez d'abord un autre patron",
+        code: "OWNER_TRANSFER_REQUIRED",
+      });
     }
 
-    const expenses = await Expense.find({ user: target._id }).select("receipt");
-    await Expense.deleteMany({ user: target._id });
-    await Promise.all(expenses.map((e) => deleteReceipt(e.receipt)));
-
-    // dernier membre d'une entreprise → l'entreprise disparaît avec lui
-    let companyDeleted = false;
-    if (target.companyId) {
-      const remaining = await User.countDocuments({ companyId: target.companyId, _id: { $ne: target._id } });
-      if (remaining === 0) {
-        await Company.deleteOne({ _id: target.companyId });
-        companyDeleted = true;
-      }
-    }
-
-    await target.deleteOne();
+    const { expensesDeleted, companyDeleted } = await deleteAccount(target);
 
     await logAudit({
       req,
@@ -224,10 +211,10 @@ router.delete("/users/:id", async (req, res) => {
       action: "admin.user.deleted",
       targetType: "user",
       targetId: target._id,
-      metadata: { email: target.email, expensesDeleted: expenses.length, companyDeleted },
+      metadata: { email: target.email, expensesDeleted, companyDeleted },
     });
 
-    return res.json({ ok: true, expensesDeleted: expenses.length, companyDeleted });
+    return res.json({ ok: true, expensesDeleted, companyDeleted });
   } catch (e) {
     console.error(e);
     return res.status(500).json({ message: "Erreur suppression utilisateur" });
