@@ -11,7 +11,7 @@ import {
   readReceipt,
   deleteReceipt,
 } from "../services/storage.service.js";
-import { sendExpenseEmail } from "../services/mail.service.js";
+import { sendExpenseEmail, isMailConfigured } from "../services/mail.service.js";
 import { logAudit } from "../services/audit.service.js";
 import { isLead, isSelfValidated, canValidateFor, canReimburse } from "../utils/roles.js";
 import {
@@ -945,6 +945,13 @@ router.post("/email", authenticate, async (req, res) => {
       return res.status(403).json({
         message: "Confirmez votre adresse email pour envoyer des emails depuis l'application.",
         code: "EMAIL_NOT_VERIFIED",
+      });
+    }
+    // serveur sans SMTP : message clair plutôt qu'une erreur 500 après avoir généré l'export
+    if (!isMailConfigured() && process.env.NODE_ENV !== "test") {
+      return res.status(503).json({
+        message: "L'envoi d'emails n'est pas configuré sur ce serveur. Téléchargez le CSV ou le PDF à la place.",
+        code: "MAIL_NOT_CONFIGURED",
       });
     }
 
